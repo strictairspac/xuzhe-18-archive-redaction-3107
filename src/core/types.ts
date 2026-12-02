@@ -13,4 +13,61 @@ export type Parameters = Record<string, InputValue>
 export type Role = 'operator' | 'reviewer' | 'reader'
 export type Snapshot = { id: string; at: string; scenario: string; parameters: Parameters; inputs: string[]; result: Result }
 export type Handoff = { runId: string; at: string; note: string }
-export type State = { items: Item[]; runs: Snapshot[]; handoffs: Handoff[]; role: Role }
+
+// 外采来件收录：同组同编号（key = 分组 + 编号）才算同一卷段
+export type IntakeEntry = {
+  group: string
+  code: string
+  name?: string
+  text?: string
+  volume?: string
+  publication?: string
+  note?: string
+  withdrawn?: boolean
+}
+
+export type ReviewReason = 'conflict' | 'first-contact'
+export type KeyState = {
+  key: string
+  group: string
+  code: string
+  baseText: string
+  internalText: string
+  incomingText: string
+  review: { reason: ReviewReason; incomingText: string; at: string } | null
+  withdrawn: boolean
+}
+
+export type IntakeOutcome =
+  | 'registered'
+  | 'updated'
+  | 'unchanged'
+  | 'conflict-flagged'
+  | 'review-flagged'
+  | 'withdrawn-accepted'
+  | 'withdrawn-blocked'
+  | 'invalid'
+
+export type IntakeReportRow = {
+  fileName: string
+  group: string
+  code: string
+  outcome: IntakeOutcome
+  detail: string
+  at: string
+}
+
+export type IntakeBatch = {
+  id: string
+  fileName: string
+  entries: IntakeEntry[]
+  receivedAt: string
+}
+
+export type IntakeState = {
+  keys: KeyState[]
+  queue: IntakeBatch[]
+  reports: IntakeReportRow[]
+}
+
+export type State = { items: Item[]; runs: Snapshot[]; handoffs: Handoff[]; role: Role; intake: IntakeState }

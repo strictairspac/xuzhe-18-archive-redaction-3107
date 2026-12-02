@@ -4,10 +4,18 @@ import { controls } from '../domain/controls'
 import { readState, writeState } from './storage'
 import { createSnapshot } from './snapshots'
 import { validateFields } from './validation'
-import type { Item, Parameters, Role, State } from './types'
+import {
+  discardBatch,
+  emptyIntake,
+  enqueueIntake,
+  processHeadBatch,
+  resolveReview as resolveReviewState,
+  syncIntakeOnSave,
+} from './domain/intake'
+import type { IntakeEntry, IntakeReportRow, Item, Parameters, Role, State } from './types'
 
 export function createWorkspace() {
-  let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator' }
+  let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator', intake: emptyIntake() }
   const observers = new Set<() => void>()
 
   function commit(next: State) {
@@ -32,12 +40,42 @@ export function createWorkspace() {
       if (!item.name || !item.group) return '请填写记录名称和分组。'
       const error = validateFields(fields, item.values)
       if (error) return error
-      if (!item.id) return commit({ ...current, items: [...current.items, { ...item, id: crypto.randomUUID() }] })
-      return commit({ ...current, items: current.items.map(existing => existing.id === item.id ? item : existing) })
+      if (!item.id) {
+        const created = { ...item, id: crypto.randomUUID() }
+        return commit({ ...current, items: [...current.items, created], intake: syncIntakeOnSave(current.intake, created, undefined) })
+      }
+      const previous = current.items.find(existing => existing.id === item.id)
+      return commit({
+        ...current,
+        items: current.items.map(existing => existing.id === item.id ? item : existing),
+        intake: syncIntakeOnSave(current.intake, item, previous),
+      })
     },
     remove(id: string) {
       if (current.role !== 'operator') return '当前身份仅可查看原始记录。'
       return commit({ ...current, items: current.items.filter(item => item.id !== id) })
+    },
+    // 来件先进待处理队列，落盘后再逐条收录；刷新或中断后可从队列恢复
+    ingest(fileName: string, entries: IntakeEntry[]) {
+      if (current.role === 'reader') return { error: '访客仅可查看已有结论，不能收录来件。' }
+      const error = commit({ ...current, intake: enqueueIntake(current.intake, fileName, entries) })
+      return { error }
+    },
+    processNext(): { error: string; batch?: { fileName: string }; rows: IntakeReportRow[] } {
+      if (current.role === 'reader') return { error: '访客仅可查看已有结论，不能收录来件。', rows: [] }
+      const result = processHeadBatch(current)
+      if (!result) return { error: '', rows: [] }
+      const error = commit(result.state)
+      return { error, batch: { fileName: result.batch.fileName }, rows: result.rows }
+    },
+    discardPending(batchId: string) {
+      return commit({ ...current, intake: discardBatch(current.intake, batchId) })
+    },
+    resolveReview(key: string, action: 'adopt' | 'keep') {
+      if (current.role === 'reader') return '访客仅可查看已有结论。'
+      const result = resolveReviewState(current, key, action)
+      if (result.error) return result.error
+      return commit(result.state)
     },
     run(parameters: Parameters, scenario: string, selected: string[]) {
       if (current.role === 'reader') return '访客仅可查看已有结论。'
